@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#07080c">
 <meta name="color-scheme" content="dark">
-<title>Sandbox Cartographer · mapping the box from inside</title>
+<title>Sandbox Cartographer v2 · mapping the box from inside</title>
 <style>
 :root{
   --ink:#07080c; --panel:#0d0f16; --rule:#1e2230; --raise:#141826;
@@ -71,7 +71,7 @@ footer{color:var(--faint);font-size:11px;text-align:center;margin:24px 0}
 <body>
 <div class="wrap">
 <header>
-  <h1>Sandbox <em>Cartographer</em></h1>
+  <h1>Sandbox <em>Cartographer</em> v2</h1>
   <p class="lede">One battery, four venues. A probe result means nothing alone — it means something when the same probe answers differently somewhere else. Run this in each venue, then diff the reports. <b>The difference is the wall.</b></p>
 </header>
 
@@ -91,6 +91,7 @@ footer{color:var(--faint);font-size:11px;text-align:center;margin:24px 0}
 
 <div class="bar">
   <button class="go" id="run">Run battery</button>
+  <button id="poptest">Probe popups (needs your tap)</button>
   <button id="copy">Copy report</button>
 </div>
 
@@ -295,10 +296,17 @@ async function battery() {
     }
   } catch (e) { anc = 'threw'; }
   put('ancestry', 'ancestorOrigins', S.probe(anc !== 'not exposed' && anc !== 'threw', anc));
-  var parentReach = false, parentDetail = '';
-  try { parentReach = !!window.parent.location.href; parentDetail = 'same-origin parent, readable'; }
-  catch (e) { parentDetail = e.name + ' — cross-origin parent'; }
-  put('ancestry', 'parentLocation', S.probe(parentReach, parentDetail));
+  // At top level window.parent IS window.self, so reading it always succeeds.
+  // That is self-reference, not a capability, and reporting it as OPEN would put
+  // a phantom wall in every diff against a framed venue.
+  if (!framed) {
+    put('ancestry', 'parentLocation', S.probe(null, 'no parent — top-level document, this probe is self-reference here'));
+  } else {
+    var parentReach = false, parentDetail = '';
+    try { parentReach = !!window.parent.location.href; parentDetail = 'same-origin parent, readable'; }
+    catch (e) { parentDetail = e.name + ' — cross-origin parent'; }
+    put('ancestry', 'parentLocation', S.probe(parentReach, parentDetail));
+  }
   put('ancestry', 'referrer', S.probe(!!document.referrer, document.referrer || 'empty — referrer stripped or none'));
   put('ancestry', 'opaqueOrigin', S.probe(location.origin !== 'null', location.origin === 'null' ? 'origin is null — allow-same-origin withheld' : 'real origin'));
 
@@ -326,11 +334,10 @@ async function battery() {
   }
 
   // ---- sandbox flags, inferred by exercise not by reading the attribute
-  var pop = null, popDetail = '';
-  try { pop = window.open('', '_blank', 'width=1,height=1'); } catch (e) { popDetail = e.name; }
-  if (pop) { try { pop.close(); } catch (e) {} popDetail = 'opened (and closed)'; }
-  else if (!popDetail) popDetail = 'window.open returned null — allow-popups withheld';
-  put('sandbox flags', 'popups', S.probe(!!pop, popDetail));
+  // window.open outside a user gesture is refused by the popup blocker in every
+  // browser, sandbox or not. Probing it on load measured the blocker, not the
+  // frame policy. It now waits for a tap, and says so until it gets one.
+  put('sandbox flags', 'popups', S.probe(null, 'needs a tap — window.open without a user gesture measures the popup blocker, not the sandbox'));
 
   var ptr = typeof document.body.requestPointerLock === 'function';
   put('sandbox flags', 'pointerLockAPI', S.probe(ptr, ptr ? 'present' : 'absent'));
@@ -410,9 +417,13 @@ async function battery() {
   put('network', 'sameOrigin', await reach(location.href, 'self'));
   put('network', 'crossOrigin', await reach('https://example.com/favicon.ico', 'example.com'));
   put('network', 'dataURI', S.probe(true, 'data: URIs are inline, never network'));
-  put('network', 'cspReports', S.probe(cspHits.length > 0, cspHits.length
-    ? cspHits.length + ' violation(s): ' + cspHits.map(function (h) { return h.d; }).join(', ')
-    : 'no CSP violations tripped by this battery'));
+  // Polarity: violations tripped means the page IS being refused, so that is the
+  // wall. A clean run is OPEN. The first hardware run had this backwards, which
+  // made a clean page read as walled and would have shown a restrictive sandbox
+  // as a "gain" in the diff — the worst direction for a bug to point.
+  put('network', 'cspReports', S.probe(cspHits.length === 0, cspHits.length
+    ? cspHits.length + ' violation(s) — content refused: ' + cspHits.map(function (h) { return h.d; }).join(', ')
+    : 'no CSP violations tripped by this battery — nothing refused'));
 
   // ---- resource budget. the VM's shape, not the device's.
   put('budget', 'cores', S.probe(typeof navigator.hardwareConcurrency === 'number', String(navigator.hardwareConcurrency)));
@@ -431,17 +442,21 @@ async function battery() {
   put('budget', 'secureContext', S.probe(!!window.isSecureContext, window.isSecureContext ? 'https' : 'insecure — gated APIs will refuse regardless of venue'));
 
   // ---- the escape channel
-  await new Promise(function (res) {
-    var got = false;
-    var h = function () { got = true; };
-    window.addEventListener('message', h);
-    try { window.parent.postMessage({ __cartographer: 1 }, '*'); } catch (e) {}
-    setTimeout(function () {
-      window.removeEventListener('message', h);
-      put('escape', 'postMessageToParent', S.probe(got, got ? 'parent answered' : framed ? 'no answer within 400 ms' : 'no parent — top-level'));
-      res();
-    }, 400);
-  });
+  if (!framed) {
+    put('escape', 'postMessageToParent', S.probe(null, 'no parent — posting to window.self would answer itself and mean nothing'));
+  } else {
+    await new Promise(function (res) {
+      var got = false;
+      var h = function (ev) { if (ev.source !== window) got = true; };   // ignore our own echo
+      window.addEventListener('message', h);
+      try { window.parent.postMessage({ __cartographer: 1 }, '*'); } catch (e) {}
+      setTimeout(function () {
+        window.removeEventListener('message', h);
+        put('escape', 'postMessageToParent', S.probe(got, got ? 'parent answered' : 'no answer within 400 ms'));
+        res();
+      }, 400);
+    });
+  }
 }
 
 function reportText() {
@@ -468,6 +483,26 @@ function parseReport(txt) {
   }
   return Object.keys(out.probes).length ? out : null;
 }
+
+// The one probe that cannot run on load. A tap is a user gesture; without one
+// the popup blocker answers instead of the sandbox.
+$('poptest').onclick = function () {
+  var pop = null, detail = '';
+  try { pop = window.open('', '_blank', 'width=1,height=1'); } catch (e) { detail = e.name; }
+  if (pop) { try { pop.close(); } catch (e) {} detail = 'opened under a user gesture, then closed'; }
+  else if (!detail) detail = 'window.open returned null even with a gesture — popups withheld by policy';
+  var res = SBCORE.probe(!!pop, detail);
+  REPORT.probes.popups = { s: res.s, d: res.d };
+  var rows = document.querySelectorAll('#probes .row');
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].querySelector('.k').textContent === 'popups') {
+      rows[i].querySelector('.d').textContent = res.d;
+      var s = rows[i].querySelector('.s'); s.className = 's ' + res.s; s.textContent = res.s;
+    }
+  }
+  var t = SBCORE.tally(REPORT);
+  $('cO').textContent = t.OPEN; $('cW').textContent = t.WALLED; $('cU').textContent = t.UNKNOWN;
+};
 
 $('run').onclick = function () { $('run').disabled = true; battery().catch(function (e) { console.error(e); }).then(function () { $('run').disabled = false; }); };
 
