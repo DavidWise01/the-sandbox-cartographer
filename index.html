@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#07080c">
+<meta name="color-scheme" content="dark">
+<title>Sandbox Cartographer · mapping the box from inside</title>
+<style>
+:root{
+  --ink:#07080c; --panel:#0d0f16; --rule:#1e2230; --raise:#141826;
+  --bone:#e7e9ef; --dim:#8a90a3; --faint:#585f74;
+  --open:#6ee7a0; --wall:#ff6b6b; --unk:#7e8598; --acc:#ffb74d;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--ink);color:var(--bone);font-family:var(--mono);font-size:14px;line-height:1.5}
+body{padding:env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + 60px);-webkit-text-size-adjust:100%}
+.wrap{max-width:800px;margin:0 auto;padding:0 14px}
+header{padding:20px 0 8px}
+h1{margin:0;font-size:19px;letter-spacing:.12em;text-transform:uppercase;font-weight:800}
+h1 em{font-style:normal;color:var(--acc)}
+.lede{color:var(--dim);font-size:12.5px;margin:8px 0 0}
+
+/* signature: the venue plaque — the instrument's first job is to know where it is */
+.plaque{margin:14px 0 0;border:1px solid var(--rule);border-left:3px solid var(--acc);
+  background:var(--panel);border-radius:10px;padding:13px 14px}
+.plaque .vlabel{font-size:10px;letter-spacing:.22em;color:var(--faint);text-transform:uppercase}
+.plaque .vname{font-size:16px;font-weight:800;margin:3px 0 4px;color:var(--acc)}
+.plaque .vwhy{font-size:12px;color:var(--dim)}
+.plaque .vorigin{font-size:11.5px;color:var(--faint);margin-top:6px;word-break:break-all}
+
+.counts{display:flex;gap:14px;font-size:12px;color:var(--dim);margin:12px 0 0;flex-wrap:wrap}
+.counts b{font-weight:700}
+.counts .o b{color:var(--open)} .counts .w b{color:var(--wall)} .counts .u b{color:var(--unk)}
+
+.grp{color:var(--faint);font-size:10.5px;letter-spacing:.22em;text-transform:uppercase;margin:20px 0 4px;
+  border-bottom:1px solid var(--rule);padding-bottom:6px}
+.row{display:grid;grid-template-columns:1fr auto;gap:10px;padding:8px 0;border-bottom:1px solid var(--rule);align-items:start}
+.k{font-size:13px;font-weight:600}
+.d{color:var(--dim);font-size:11.5px;margin-top:2px;word-break:break-word}
+.s{font-size:9.5px;font-weight:800;letter-spacing:.1em;padding:3px 7px;border-radius:4px;white-space:nowrap}
+.s.OPEN{background:#0f2e1e;color:var(--open)}
+.s.WALLED{background:#331416;color:var(--wall)}
+.s.UNKNOWN{background:#20242f;color:var(--unk)}
+
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0 0}
+button{font-family:var(--mono);font-size:13px;font-weight:600;color:var(--bone);background:var(--raise);
+  border:1px solid var(--rule);border-radius:8px;padding:11px 14px;cursor:pointer;-webkit-tap-highlight-color:transparent}
+button.go{border-color:var(--acc);color:var(--acc)}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+
+.box{background:var(--panel);border:1px solid var(--rule);border-radius:11px;padding:13px;margin-top:16px}
+.box h3{margin:0 0 6px;font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--dim)}
+.box p{margin:0 0 8px;color:var(--faint);font-size:11.5px}
+textarea{width:100%;height:120px;background:var(--ink);color:var(--dim);border:1px solid var(--rule);
+  border-radius:8px;font-family:var(--mono);font-size:10.5px;padding:9px;resize:vertical}
+.hash{font-size:11.5px;color:var(--open);word-break:break-all;margin-top:8px}
+
+.wallrow{display:flex;gap:8px;padding:7px 0;border-bottom:1px solid var(--rule);font-size:12px;align-items:baseline}
+.wallrow .arrow{color:var(--wall);font-weight:800}
+.wallrow.gain .arrow{color:var(--open)}
+.wallrow small{color:var(--faint);display:block;font-size:11px}
+.verdict{font-size:13px;margin-top:10px;padding:10px;border-radius:8px;background:var(--raise);border:1px solid var(--rule)}
+.verdict b{color:var(--acc)}
+pre{background:var(--ink);border:1px solid var(--rule);border-radius:8px;padding:10px;overflow:auto;
+  font-size:10.5px;color:var(--dim);margin:8px 0 0}
+footer{color:var(--faint);font-size:11px;text-align:center;margin:24px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>Sandbox <em>Cartographer</em></h1>
+  <p class="lede">One battery, four venues. A probe result means nothing alone — it means something when the same probe answers differently somewhere else. Run this in each venue, then diff the reports. <b>The difference is the wall.</b></p>
+</header>
+
+<div class="plaque">
+  <div class="vlabel">venue</div>
+  <div class="vname" id="vname">detecting…</div>
+  <div class="vwhy" id="vwhy"></div>
+  <div class="vorigin" id="vorigin"></div>
+</div>
+
+<div class="counts">
+  <span class="o">open <b id="cO">0</b></span>
+  <span class="w">walled <b id="cW">0</b></span>
+  <span class="u">unknown <b id="cU">0</b></span>
+  <span>of <b id="cT">0</b></span>
+</div>
+
+<div class="bar">
+  <button class="go" id="run">Run battery</button>
+  <button id="copy">Copy report</button>
+</div>
+
+<div id="probes"></div>
+
+<div class="box">
+  <h3>Diff · the wall map</h3>
+  <p>Paste a report from another venue. Probes that were open there and walled here belong to <em>this</em> box — not to the device, not to iOS.</p>
+  <textarea id="paste" placeholder="Paste a CARTOGRAPHER/1 report from another venue…"></textarea>
+  <div class="bar"><button class="go" id="diff">Diff against this run</button></div>
+  <div id="diffout"></div>
+</div>
+
+<div class="box">
+  <h3>Container probe · same format, no DOM</h3>
+  <p>The fourth venue has no browser. Run this in the Claude Code container; it prints a CARTOGRAPHER/1 report you can paste into the box above.</p>
+  <pre id="nodeprobe"></pre>
+  <div class="bar"><button id="copynode">Copy container probe</button></div>
+</div>
+
+<div class="box">
+  <h3>Seal</h3>
+  <div class="bar"><button class="go" id="seal">Seal this run</button></div>
+  <div class="hash" id="hash">—</div>
+</div>
+
+<footer>IT IS I · the box, measured from inside it</footer>
+</div>
+
+<script>
+//===SBCORE-START=== pure logic, no DOM, no node APIs. tested headlessly, inlined verbatim.
+var SBCORE = (function () {
+  'use strict';
+
+  var OPEN = 'OPEN', WALLED = 'WALLED', UNKNOWN = 'UNKNOWN';
+
+  // ---------------------------------------------------------------- venues
+  // Four venues, one report format. The whole point is that a probe means
+  // nothing alone — it means something when the same probe answers
+  // differently in two venues.
+  var VENUES = {
+    'artifact-sandbox': 'Artifact sandbox (cross-origin iframe)',
+    'app-webview': 'iOS app webview (first-party)',
+    'browser-firstparty': 'Browser, first-party top-level',
+    'browser-framed': 'Browser, framed but not the artifact host',
+    'container': 'Container / VM (no DOM)'
+  };
+
+  // Classification from measured facts only. No user-agent guessing where a
+  // structural fact is available: framing and origin are structural.
+  function classifyVenue(f) {
+    if (f.runtime === 'node') return { id: 'container', why: 'no DOM — a process, not a page' };
+    var host = '';
+    try { host = (f.origin || '').replace(/^https?:\/\//, '').split('/')[0]; } catch (e) { host = ''; }
+    var artifactHost = /claudeusercontent\.com$/i.test(host) || /\busercontent\b/i.test(host);
+    if (f.framed && artifactHost) return { id: 'artifact-sandbox', why: 'framed and served from the artifact host' };
+    if (f.framed) return { id: 'browser-framed', why: 'framed, but not the artifact host' };
+    // top-level. distinguish an in-app webview from a real browser tab.
+    if (f.inAppWebView) return { id: 'app-webview', why: 'top-level inside a host app webview' };
+    return { id: 'browser-firstparty', why: 'top-level in a browser' };
+  }
+
+  // A WKWebView inside a host app reports no Safari version token. That is a
+  // structural quirk of the UA, not a guess about which app.
+  function looksInApp(ua, standalone) {
+    if (!ua) return false;
+    var ios = /iPhone|iPad|iPod/.test(ua);
+    if (!ios) return false;
+    if (standalone === true) return false;             // added to home screen
+    return !/Safari\//.test(ua) || /\b(FBAN|FBAV|Instagram|Line|MicroMessenger|CriOS|EdgiOS)\b/.test(ua);
+  }
+
+  // ----------------------------------------------------------------- probes
+  // Every probe result is one of three states plus a detail string. OPEN means
+  // the capability worked. WALLED means it was refused. UNKNOWN means the probe
+  // could not be run without side effects, which is itself worth recording.
+  function probe(state, detail) {
+    return { s: state === true ? OPEN : state === false ? WALLED : UNKNOWN, d: detail == null ? '' : String(detail) };
+  }
+
+  // A permission that reports 'denied' with no prompt ever shown is a policy
+  // denial. This is the single sharpest probe in the set: it reads the wall
+  // without touching it.
+  function readPermission(state) {
+    if (state === 'granted') return probe(true, 'granted');
+    if (state === 'prompt') return probe(true, 'would prompt — the door is reachable');
+    if (state === 'denied') return probe(false, 'denied without asking — policy, not you');
+    return probe(null, 'not queryable here');
+  }
+
+  // ------------------------------------------------------------- canonical
+  // Deterministic. The same venue in the same state must always hash the same,
+  // or the diff is worthless.
+  function canonical(r) {
+    var keys = Object.keys(r.probes).sort();
+    var lines = keys.map(function (k) { return k + '|' + r.probes[k].s + '|' + r.probes[k].d; });
+    return ['CARTOGRAPHER/1', 'VENUE\t' + r.venue, 'PROBES\t' + keys.length].concat(lines).join('\n');
+  }
+
+  // ------------------------------------------------------------ diff engine
+  // Two runs in, a wall map out. A probe that is OPEN in one venue and WALLED
+  // in the other is a wall belonging to that venue — not to the device, not to
+  // the OS. That attribution is the entire deliverable.
+  function diff(a, b) {
+    var keys = {}, k;
+    for (k in a.probes) keys[k] = 1;
+    for (k in b.probes) keys[k] = 1;
+    var out = { a: a.venue, b: b.venue, walls: [], gained: [], same: [], onlyA: [], onlyB: [] };
+    Object.keys(keys).sort().forEach(function (k) {
+      var pa = a.probes[k], pb = b.probes[k];
+      if (!pa) { out.onlyB.push({ k: k, s: pb.s, d: pb.d }); return; }
+      if (!pb) { out.onlyA.push({ k: k, s: pa.s, d: pa.d }); return; }
+      if (pa.s === pb.s) { out.same.push({ k: k, s: pa.s }); return; }
+      if (pa.s === OPEN && pb.s === WALLED) out.walls.push({ k: k, lostIn: b.venue, was: pa.d, now: pb.d });
+      else if (pa.s === WALLED && pb.s === OPEN) out.gained.push({ k: k, gainedIn: b.venue, was: pa.d, now: pb.d });
+      else out.same.push({ k: k, s: pa.s + '->' + pb.s, uncertain: true });
+    });
+    return out;
+  }
+
+  // A run is only comparable to another run of the same probe set. Comparing a
+  // 40-probe run against a 12-probe run and calling the missing 28 "walls"
+  // would be the exact error this instrument exists to prevent.
+  function comparable(a, b) {
+    var ka = Object.keys(a.probes).sort().join(','), kb = Object.keys(b.probes).sort().join(',');
+    if (ka === kb) return { ok: true };
+    var onlyA = Object.keys(a.probes).filter(function (k) { return !(k in b.probes); });
+    var onlyB = Object.keys(b.probes).filter(function (k) { return !(k in a.probes); });
+    return {
+      ok: false,
+      why: 'probe sets differ — ' + onlyA.length + ' only in A, ' + onlyB.length + ' only in B. ' +
+           'Missing probes are NOT walls; they are absences. Compare venues that ran the same battery.'
+    };
+  }
+
+  function tally(r) {
+    var t = { OPEN: 0, WALLED: 0, UNKNOWN: 0, total: 0 };
+    for (var k in r.probes) { t[r.probes[k].s]++; t.total++; }
+    return t;
+  }
+
+  return {
+    OPEN: OPEN, WALLED: WALLED, UNKNOWN: UNKNOWN, VENUES: VENUES,
+    classifyVenue: classifyVenue, looksInApp: looksInApp, probe: probe,
+    readPermission: readPermission, canonical: canonical, diff: diff,
+    comparable: comparable, tally: tally
+  };
+})();
+//===SBCORE-END===
+
+(function () {
+'use strict';
+var S = SBCORE, $ = function (i) { return document.getElementById(i); };
+var REPORT = { venue: 'unknown', probes: {} };
+var GROUPS = {};
+var cspHits = [];
+
+// Record every CSP violation the page trips. This is how the enforced policy
+// gets read: not from a header we cannot see, but from what it refuses.
+window.addEventListener('securitypolicyviolation', function (e) {
+  cspHits.push({ d: e.violatedDirective, b: e.blockedURI ? String(e.blockedURI).slice(0, 60) : '' });
+});
+
+function put(group, key, res) {
+  REPORT.probes[key] = { s: res.s, d: res.d };
+  var host = $('probes');
+  if (!GROUPS[group]) {
+    var h = document.createElement('div'); h.className = 'grp'; h.textContent = group;
+    host.appendChild(h); GROUPS[group] = document.createElement('div'); host.appendChild(GROUPS[group]);
+  }
+  var el = document.createElement('div');
+  el.className = 'row';
+  el.innerHTML = '<div><div class="k"></div><div class="d"></div></div><span class="s"></span>';
+  el.querySelector('.k').textContent = key;
+  el.querySelector('.d').textContent = res.d;
+  var s = el.querySelector('.s'); s.className = 's ' + res.s; s.textContent = res.s;
+  GROUPS[group].appendChild(el);
+  var t = S.tally(REPORT);
+  $('cO').textContent = t.OPEN; $('cW').textContent = t.WALLED;
+  $('cU').textContent = t.UNKNOWN; $('cT').textContent = t.total;
+}
+
+// ------------------------------------------------------------- the battery
+async function battery() {
+  $('probes').innerHTML = ''; GROUPS = {}; REPORT.probes = {}; cspHits = [];
+
+  // ---- venue
+  var framed = true;
+  try { framed = window.top !== window.self; } catch (e) { framed = true; }  // throwing IS framing
+  var inApp = S.looksInApp(navigator.userAgent, navigator.standalone);
+  var v = S.classifyVenue({ framed: framed, origin: location.origin, inAppWebView: inApp });
+  REPORT.venue = v.id;
+  $('vname').textContent = S.VENUES[v.id];
+  $('vwhy').textContent = v.why;
+  $('vorigin').textContent = location.origin + (framed ? '  ·  framed' : '  ·  top-level');
+
+  put('ancestry', 'framed', S.probe(!framed, framed ? 'inside a frame' : 'top-level document'));
+  var anc = 'not exposed';
+  try {
+    if (location.ancestorOrigins) {
+      anc = location.ancestorOrigins.length ? Array.prototype.join.call(location.ancestorOrigins, ' < ') : 'none (top-level)';
+    }
+  } catch (e) { anc = 'threw'; }
+  put('ancestry', 'ancestorOrigins', S.probe(anc !== 'not exposed' && anc !== 'threw', anc));
+  var parentReach = false, parentDetail = '';
+  try { parentReach = !!window.parent.location.href; parentDetail = 'same-origin parent, readable'; }
+  catch (e) { parentDetail = e.name + ' — cross-origin parent'; }
+  put('ancestry', 'parentLocation', S.probe(parentReach, parentDetail));
+  put('ancestry', 'referrer', S.probe(!!document.referrer, document.referrer || 'empty — referrer stripped or none'));
+  put('ancestry', 'opaqueOrigin', S.probe(location.origin !== 'null', location.origin === 'null' ? 'origin is null — allow-same-origin withheld' : 'real origin'));
+
+  // ---- permissions read WITHOUT prompting. the sharpest probe in the set.
+  var names = ['camera', 'microphone', 'geolocation', 'notifications', 'clipboard-read'];
+  for (var i = 0; i < names.length; i++) {
+    var n = names[i], st;
+    try {
+      if (!navigator.permissions || !navigator.permissions.query) { put('permissions', 'perm:' + n, S.probe(null, 'Permissions API absent')); continue; }
+      st = (await navigator.permissions.query({ name: n })).state;
+      put('permissions', 'perm:' + n, S.readPermission(st));
+    } catch (e) {
+      put('permissions', 'perm:' + n, S.probe(null, e.name + ' — name unsupported here'));
+    }
+  }
+  // The declarative policy, if the engine exposes it. WebKit largely does not.
+  var fp = document.featurePolicy || document.permissionsPolicy;
+  if (fp && fp.allowsFeature) {
+    ['camera', 'microphone', 'geolocation', 'accelerometer'].forEach(function (f) {
+      var a = false; try { a = fp.allowsFeature(f); } catch (e) {}
+      put('permissions', 'policy:' + f, S.probe(a, a ? 'delegated to this frame' : 'not delegated'));
+    });
+  } else {
+    put('permissions', 'policyAPI', S.probe(null, 'featurePolicy/permissionsPolicy not exposed by this engine'));
+  }
+
+  // ---- sandbox flags, inferred by exercise not by reading the attribute
+  var pop = null, popDetail = '';
+  try { pop = window.open('', '_blank', 'width=1,height=1'); } catch (e) { popDetail = e.name; }
+  if (pop) { try { pop.close(); } catch (e) {} popDetail = 'opened (and closed)'; }
+  else if (!popDetail) popDetail = 'window.open returned null — allow-popups withheld';
+  put('sandbox flags', 'popups', S.probe(!!pop, popDetail));
+
+  var ptr = typeof document.body.requestPointerLock === 'function';
+  put('sandbox flags', 'pointerLockAPI', S.probe(ptr, ptr ? 'present' : 'absent'));
+  put('sandbox flags', 'topNavigation', S.probe(null, 'not probed — testing it would navigate away from the instrument'));
+  put('sandbox flags', 'modals', S.probe(null, 'not probed — would block the page on a modal'));
+  var fsOk = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
+  put('sandbox flags', 'fullscreenAPI', S.probe(fsOk, fsOk ? 'present' : 'absent'));
+
+  // ---- storage, where partitioning shows itself
+  function rt(store, label) {
+    try {
+      var k = '__cart_' + Math.random().toString(36).slice(2);
+      store.setItem(k, 'x');
+      var got = store.getItem(k) === 'x';
+      store.removeItem(k);
+      return S.probe(got, got ? 'write/read/delete ok' : 'wrote but did not read back');
+    } catch (e) { return S.probe(false, e.name + ' — ' + label + ' blocked'); }
+  }
+  put('storage', 'localStorage', rt(window.localStorage || { setItem: function () { throw new Error('absent'); } }, 'localStorage'));
+  put('storage', 'sessionStorage', rt(window.sessionStorage || { setItem: function () { throw new Error('absent'); } }, 'sessionStorage'));
+  try {
+    document.cookie = '__cart=1; SameSite=Lax; path=/';
+    var ck = /__cart=1/.test(document.cookie);
+    document.cookie = '__cart=; Max-Age=0; path=/';
+    put('storage', 'cookies', S.probe(ck, ck ? 'set and read back' : 'set silently discarded'));
+  } catch (e) { put('storage', 'cookies', S.probe(false, e.name)); }
+  await new Promise(function (res) {
+    try {
+      var req = indexedDB.open('__cart_probe', 1);
+      var done = false;
+      req.onsuccess = function () { done = true; try { req.result.close(); indexedDB.deleteDatabase('__cart_probe'); } catch (e) {} put('storage', 'indexedDB', S.probe(true, 'opened')); res(); };
+      req.onerror = function () { if (!done) { put('storage', 'indexedDB', S.probe(false, 'open failed — ' + (req.error && req.error.name))); res(); } };
+      setTimeout(function () { if (!done) { put('storage', 'indexedDB', S.probe(null, 'open never settled — 2s timeout')); res(); } }, 2000);
+    } catch (e) { put('storage', 'indexedDB', S.probe(false, e.name)); res(); }
+  });
+  put('storage', 'cacheStorage', S.probe(!!window.caches, window.caches ? 'present' : 'absent — needs a secure context'));
+  put('storage', 'opfs', S.probe(!!(navigator.storage && navigator.storage.getDirectory), navigator.storage && navigator.storage.getDirectory ? 'origin private FS available' : 'absent'));
+  if (navigator.storage && navigator.storage.estimate) {
+    try {
+      var est = await navigator.storage.estimate();
+      put('storage', 'quota', S.probe(true, (est.quota / 1e9).toFixed(2) + ' GB — a partitioned quota differs between venues'));
+    } catch (e) { put('storage', 'quota', S.probe(false, e.name)); }
+  } else put('storage', 'quota', S.probe(null, 'estimate() absent'));
+
+  // ---- execution surface, i.e. what CSP actually permits
+  var ev = false, evD = '';
+  try { ev = eval('1+1') === 2; evD = 'eval permitted'; } catch (e) { evD = e.name + ' — unsafe-eval withheld'; }
+  put('execution', 'eval', S.probe(ev, evD));
+  var nf = false, nfD = '';
+  try { nf = new Function('return 2*2')() === 4; nfD = 'Function constructor permitted'; } catch (e) { nfD = e.name; }
+  put('execution', 'newFunction', S.probe(nf, nfD));
+  var wk = false, wkD = '';
+  try {
+    var w = new Worker(URL.createObjectURL(new Blob(['self.onmessage=function(){self.postMessage(1)}'], { type: 'text/javascript' })));
+    w.terminate(); wk = true; wkD = 'blob worker constructed';
+  } catch (e) { wkD = e.name + ' — blob: worker blocked'; }
+  put('execution', 'blobWorker', S.probe(wk, wkD));
+  var wa = false, waD = '';
+  try { wa = !!new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])); waD = 'wasm compiles'; }
+  catch (e) { waD = e.name + ' — wasm-unsafe-eval withheld'; }
+  put('execution', 'wasm', S.probe(wa, waD));
+  put('execution', 'crossOriginIsolated', S.probe(!!window.crossOriginIsolated, window.crossOriginIsolated ? 'isolated — SAB available' : 'not isolated'));
+  put('execution', 'sharedArrayBuffer', S.probe(typeof SharedArrayBuffer === 'function', typeof SharedArrayBuffer === 'function' ? 'present' : 'absent'));
+
+  // ---- network reach. distinguishes CORS refusal from CSP refusal.
+  async function reach(url, label) {
+    var before = cspHits.length;
+    try {
+      await fetch(url, { mode: 'no-cors', cache: 'no-store' });
+      return S.probe(true, 'request left the box');
+    } catch (e) {
+      await new Promise(function (r) { setTimeout(r, 30); });
+      if (cspHits.length > before) return S.probe(false, 'blocked by CSP ' + cspHits[cspHits.length - 1].d);
+      return S.probe(false, e.name + ' — network refused, no CSP report');
+    }
+  }
+  put('network', 'sameOrigin', await reach(location.href, 'self'));
+  put('network', 'crossOrigin', await reach('https://example.com/favicon.ico', 'example.com'));
+  put('network', 'dataURI', S.probe(true, 'data: URIs are inline, never network'));
+  put('network', 'cspReports', S.probe(cspHits.length > 0, cspHits.length
+    ? cspHits.length + ' violation(s): ' + cspHits.map(function (h) { return h.d; }).join(', ')
+    : 'no CSP violations tripped by this battery'));
+
+  // ---- resource budget. the VM's shape, not the device's.
+  put('budget', 'cores', S.probe(typeof navigator.hardwareConcurrency === 'number', String(navigator.hardwareConcurrency)));
+  put('budget', 'deviceMemory', S.probe('deviceMemory' in navigator, 'deviceMemory' in navigator ? navigator.deviceMemory + ' GB' : 'not exposed'));
+  put('budget', 'dpr', S.probe(true, String(window.devicePixelRatio)));
+  var iv = [], t0 = 0, n = 0;
+  await new Promise(function (res) {
+    (function tick(t) { if (t0) iv.push(t - t0); t0 = t; if (++n < 62) requestAnimationFrame(tick); else res(); })(0);
+  });
+  iv.sort(function (a, b) { return a - b; });
+  var med = iv[iv.length >> 1] || 0;
+  put('budget', 'frameCadence', S.probe(med > 0, med ? (1000 / med).toFixed(1) + ' Hz (median ' + med.toFixed(2) + ' ms)' : 'no frames'));
+  var mn = Infinity, p0 = performance.now(), pv = p0;
+  for (var q = 0; q < 200000 && performance.now() - p0 < 20; q++) { var nw = performance.now(), dd = nw - pv; if (dd > 0 && dd < mn) mn = dd; pv = nw; }
+  put('budget', 'timerResolution', S.probe(isFinite(mn), isFinite(mn) ? mn.toFixed(3) + ' ms' : 'unmeasurable'));
+  put('budget', 'secureContext', S.probe(!!window.isSecureContext, window.isSecureContext ? 'https' : 'insecure — gated APIs will refuse regardless of venue'));
+
+  // ---- the escape channel
+  await new Promise(function (res) {
+    var got = false;
+    var h = function () { got = true; };
+    window.addEventListener('message', h);
+    try { window.parent.postMessage({ __cartographer: 1 }, '*'); } catch (e) {}
+    setTimeout(function () {
+      window.removeEventListener('message', h);
+      put('escape', 'postMessageToParent', S.probe(got, got ? 'parent answered' : framed ? 'no answer within 400 ms' : 'no parent — top-level'));
+      res();
+    }, 400);
+  });
+}
+
+function reportText() {
+  var t = S.tally(REPORT);
+  return [
+    S.canonical(REPORT), '',
+    '# venue     ' + S.VENUES[REPORT.venue],
+    '# origin    ' + location.origin,
+    '# ua        ' + navigator.userAgent,
+    '# taken     ' + new Date().toISOString(),
+    '# tally     OPEN ' + t.OPEN + '  WALLED ' + t.WALLED + '  UNKNOWN ' + t.UNKNOWN + '  of ' + t.total
+  ].join('\n');
+}
+
+function parseReport(txt) {
+  var lines = String(txt).split('\n'), out = { venue: 'unknown', probes: {} };
+  if (!/^CARTOGRAPHER\/1/.test(lines[0] || '')) return null;
+  for (var i = 1; i < lines.length; i++) {
+    var L = lines[i];
+    if (/^VENUE\t/.test(L)) { out.venue = L.split('\t')[1]; continue; }
+    if (/^PROBES\t/.test(L) || /^#/.test(L) || !L.trim()) continue;
+    var p = L.split('|');
+    if (p.length >= 2) out.probes[p[0]] = { s: p[1], d: p.slice(2).join('|') };
+  }
+  return Object.keys(out.probes).length ? out : null;
+}
+
+$('run').onclick = function () { $('run').disabled = true; battery().catch(function (e) { console.error(e); }).then(function () { $('run').disabled = false; }); };
+
+$('diff').onclick = function () {
+  var other = parseReport($('paste').value), out = $('diffout');
+  out.innerHTML = '';
+  if (!other) { out.innerHTML = '<div class="verdict">That is not a CARTOGRAPHER/1 report. Paste the whole thing, starting at the first line.</div>'; return; }
+  if (!Object.keys(REPORT.probes).length) { out.innerHTML = '<div class="verdict">Run the battery here first — there is nothing to compare against.</div>'; return; }
+  var cmp = S.comparable(other, REPORT);
+  var d = S.diff(other, REPORT);
+  var html = '';
+  if (!cmp.ok) html += '<div class="verdict"><b>Partial comparison.</b> ' + cmp.why + '</div>';
+  if (d.walls.length) {
+    html += '<div class="grp">walls · open there, closed here</div>';
+    d.walls.forEach(function (w) {
+      html += '<div class="wallrow"><span class="arrow">→</span><div><b>' + w.k + '</b><small>' + w.was + '  ⟶  ' + w.now + '</small></div></div>';
+    });
+  }
+  if (d.gained.length) {
+    html += '<div class="grp">gained · closed there, open here</div>';
+    d.gained.forEach(function (g) {
+      html += '<div class="wallrow gain"><span class="arrow">←</span><div><b>' + g.k + '</b><small>' + g.was + '  ⟶  ' + g.now + '</small></div></div>';
+    });
+  }
+  var msg;
+  if (!d.walls.length && !d.gained.length) msg = 'The two venues answered identically on every shared probe. Whatever is blocking you is not this boundary.';
+  else msg = '<b>' + d.walls.length + ' wall' + (d.walls.length === 1 ? '' : 's') + '</b> belong to <b>' + (S.VENUES[d.b] || d.b) +
+    '</b>, and <b>' + d.gained.length + '</b> capabilit' + (d.gained.length === 1 ? 'y is' : 'ies are') + ' available here that were not there. ' +
+    d.same.length + ' probes unchanged — those are the device or the engine, not the box.';
+  html += '<div class="verdict">' + msg + '</div>';
+  out.innerHTML = html;
+};
+
+$('copy').onclick = function () {
+  var txt = reportText(), b = $('copy');
+  var done = function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy report'; }, 1400); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done, function () { console.log(txt); });
+  else console.log(txt);
+};
+
+$('seal').onclick = async function () {
+  try {
+    var buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(S.canonical(REPORT)));
+    var h = Array.from(new Uint8Array(buf)).map(function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+    $('hash').textContent = 'sha256:' + h + '\nAKASHA/WITNESS/SANDBOX-' + new Date().toISOString().slice(0, 10) + '-' + REPORT.venue + '-' + h.slice(0, 8);
+  } catch (e) { $('hash').textContent = 'crypto.subtle unavailable in this venue — which is itself a finding'; }
+};
+
+// ---- the container probe, printed so it can be carried to the fourth venue
+var NODEPROBE = [
+  '// cartographer · container venue · run with: node thisfile.js',
+  "const os=require('os'),fs=require('fs'),cp=require('child_process');",
+  'const P={};const put=(k,s,d)=>P[k]={s,d:String(d)};',
+  "const T=(k,fn)=>{try{const v=fn();put(k,v===false?'WALLED':'OPEN',v===true?'ok':v)}catch(e){put(k,'WALLED',e.code||e.message.slice(0,60))}};",
+  "T('cores',()=>os.cpus().length);",
+  "T('deviceMemory',()=>(os.totalmem()/1e9).toFixed(2)+' GB');",
+  "T('freeMemory',()=>(os.freemem()/1e9).toFixed(2)+' GB');",
+  "T('cgroupMemLimit',()=>fs.readFileSync('/sys/fs/cgroup/memory.max','utf8').trim());",
+  "T('cgroupCpuMax',()=>fs.readFileSync('/sys/fs/cgroup/cpu.max','utf8').trim());",
+  "T('writableHome',()=>{const p=process.env.HOME+'/.cart';fs.writeFileSync(p,'x');fs.unlinkSync(p);return 'write/delete ok'});",
+  "T('writableRoot',()=>{fs.writeFileSync('/.cart','x');fs.unlinkSync('/.cart');return 'write/delete ok'});",
+  "T('procVisible',()=>fs.readdirSync('/proc').filter(x=>/^\\d+$/.test(x)).length+' pids visible');",
+  "T('gpuDevice',()=>fs.existsSync('/dev/dri')||fs.existsSync('/dev/nvidia0')?'present':false);",
+  "T('rawSocket',()=>{cp.execSync('ping -c1 -W1 127.0.0.1',{stdio:'ignore'});return 'ok'});",
+  "T('egress',()=>{cp.execSync('curl -sS -m6 -o /dev/null -w %{http_code} https://example.com',{stdio:'pipe'});return 'reachable'});",
+  "T('root',()=>process.getuid&&process.getuid()===0?'uid 0':'uid '+process.getuid());",
+  "T('seccomp',()=>{const s=fs.readFileSync('/proc/self/status','utf8').match(/Seccomp:\\s*(\\d+)/);return s?('mode '+s[1]):false});",
+  "T('timerResolution',()=>{let m=Infinity,p=process.hrtime.bigint();for(let i=0;i<2e5;i++){const n=process.hrtime.bigint();const d=Number(n-p)/1e6;if(d>0&&d<m)m=d;p=n}return m.toFixed(6)+' ms'});",
+  "const keys=Object.keys(P).sort();",
+  "console.log(['CARTOGRAPHER/1','VENUE\\tcontainer','PROBES\\t'+keys.length].concat(keys.map(k=>k+'|'+P[k].s+'|'+P[k].d)).join('\\n'));"
+].join('\n');
+$('nodeprobe').textContent = NODEPROBE;
+$('copynode').onclick = function () {
+  var b = $('copynode');
+  var done = function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy container probe'; }, 1400); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(NODEPROBE).then(done, function () { console.log(NODEPROBE); });
+  else console.log(NODEPROBE);
+};
+
+battery();
+})();
+</script>
+</body>
+</html>
